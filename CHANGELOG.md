@@ -2,6 +2,7 @@
 ## [Unreleased] - yyyy-mm-dd
 
 ### Added
+- full page width option for the gallery
 
 ### Changed
 
