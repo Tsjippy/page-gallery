@@ -47,6 +47,10 @@ return array(
 			'gradient' => array(
 				'type' => 'boolean',
 				'default' => false
+			),
+			'fullwidth' => array(
+				'type' => 'boolean',
+				'default' => true
 			)
 		)
 	)

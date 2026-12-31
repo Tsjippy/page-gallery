@@ -2,12 +2,13 @@ import{
   fetchRestApi
 } from "@tsjippy/form_submit_functions";
 
-document.addEventListener("DOMContentLoaded", () => {
-  console.log("Page gallery.js loaded");
-  document.querySelectorAll(".page-gallery-article").forEach((gallery) => {
-    reloadPageGallery(gallery, true);
-  });
-});
+function alignLeft(article) {
+    article.style.transform = 'none';
+    const left = article.getBoundingClientRect().left;
+    article.style.transform = `translateX(${-left}px)`;
+}
+
+window.addEventListener('resize', alignLeft);
 
 let reloadPageGallery = async function (gallery, first = false) {
   let speed = gallery.dataset.speed;
@@ -57,3 +58,14 @@ let reloadPageGallery = async function (gallery, first = false) {
 
   setTimeout(reloadPageGallery, speed * 1000, newGallery);
 };
+
+document.addEventListener("DOMContentLoaded", () => {
+  console.log("Page gallery.js loaded");
+
+  document.querySelectorAll(".page-gallery-article").forEach((gallery) => {
+    reloadPageGallery(gallery, true);
+
+    alignLeft(gallery);
+  });
+});
+

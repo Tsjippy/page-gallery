@@ -17,10 +17,11 @@ use TSJIPPY;
  * @param    string  $backgroundColor The background color to use default #FFFFFF
  * @param    bool    $gradient        Wheter to use a gradient for the background color, default false
  * @param    bool    $echo            Whether to eecho to screen or return html, default false
+ * @param    bool    $fullwidth        Whether to use full width for the gallery, default true
  *
  * @return    string                    The html
  */
-function pageGallery($title, $postTypes = [], $amount = 3, $categories = [], $speed = 60, $showIfEmpty = true, $backgroundColor = '#FFFFFF', $gradient = false, $echo=false)
+function pageGallery($title, $postTypes = [], $amount = 3, $categories = [], $speed = 60, $showIfEmpty = true, $backgroundColor = '#FFFFFF', $gradient = false, $echo=false, $fullwidth = true)
 {
     global $post;
 
@@ -118,7 +119,7 @@ function pageGallery($title, $postTypes = [], $amount = 3, $categories = [], $sp
         <?php
 
         if($echo){
-            return;
+            return '';
         }else{
             return ob_get_clean();
         }
@@ -134,6 +135,11 @@ function pageGallery($title, $postTypes = [], $amount = 3, $categories = [], $sp
     } else {
         $style    = "background-color: $backgroundColor;";
     }
+
+    if($fullwidth){
+        $style .= "width: 100vw; margin-left: calc(-50vw + 50%);";
+    }
+
     ?>
     <article class="page-gallery-article" data-posttypes='<?php echo json_encode($postTypes); ?>' data-categories='<?php echo json_encode($categories); ?>' data-speed='<?php echo esc_attr($speed); ?>' style='<?php echo esc_attr($style); ?>'>
         <h3 class="page-gallery-title"><?php echo esc_attr($title); ?></h3>

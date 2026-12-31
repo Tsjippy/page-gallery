@@ -2,265 +2,253 @@ import { __ } from "@wordpress/i18n";
 import { useBlockProps, InspectorControls } from "@wordpress/block-editor";
 import apiFetch from "@wordpress/api-fetch";
 import { useState, useEffect } from "@wordpress/element";
-import { ServerSideRender, useServerSideRender } from '@wordpress/server-side-render';
-import { RawHTML } from '@wordpress/element';
-import { store as coreDataStore } from "@wordpress/core-data";
-import { useSelect } from "@wordpress/data";
+import { useServerSideRender } from "@wordpress/server-side-render";
+import { RawHTML } from "@wordpress/element";
 import {
   Panel,
   PanelBody,
-  PanelRow,
-  Spinner,
+  ToggleControl,
   CheckboxControl,
   __experimentalNumberControl as NumberControl,
   __experimentalInputControl as InputControl,
   ColorPicker,
 } from "@wordpress/components";
 
-import './editor.scss';
+import "./editor.scss";
 
-const Edit = ({ setAttributes, attributes, context }) => {
-  const { postTypes, amount, categories, speed, title, color } = attributes;
-  const curPostType = context["postType"];
+const EXCLUDED_TYPES = new Set([
+  "nav_menu_item", "wp_block", "wp_template", "wp_template_part",
+  "wp_navigation", "wp_global_styles", "wp_font_family", "wp_font_face",
+]);
 
-  /**
-   * Load all post types and their taxonomies
-   */
-  const [availablePostTypes, setAvailablePostTypes]   = useState([]); 
-  const [availableCategories, setAvailableCategories] = useState({}); 
+// The REST base may differ from the taxonomy name, especially for custom taxonomies.
+const fallbackRestBase = (taxonomy) =>
+  taxonomy === "category" ? "categories" :
+  taxonomy === "post_tag" ? "tags" : taxonomy;
+
+async function fetchAllTerms(restBase) {
+  const terms = [];
+  for (let page = 1; ; page += 1) {
+    const batch = await apiFetch({
+      path: `/wp/v2/${encodeURIComponent(restBase)}?per_page=100&page=${page}`,
+    });
+    terms.push(...batch);
+    if (batch.length < 100) return terms;
+  }
+}
+
+function GalleryPreview({ attributes }) {
+  const blockProps = useBlockProps();
+  const { content, status, error } = useServerSideRender({
+    block: "tsjippy-page-gallery/show",
+    attributes,
+    urlQueryArgs: { context: "edit" },
+  });
+
+  let preview;
+  if (status === "loading") {
+    preview = __("Loading...", "tsjippy");
+  } else if (status === "error") {
+    preview = `${__("Error", "tsjippy")}: ${error?.message || String(error || "Unknown error")}`;
+  } else {
+    preview = <RawHTML>{content || ""}</RawHTML>;
+  }
+
+  return <div {...blockProps}>{preview}</div>;
+}
+
+const Edit = ({ setAttributes, attributes }) => {
+  const { postTypes = [], categories = {}, color } = attributes;
+  const [availablePostTypes, setAvailablePostTypes] = useState([]);
+  const [availableCategories, setAvailableCategories] = useState({});
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
 
   useEffect(() => {
-    apiFetch({ path: "/wp/v2/types?public=true" }).then( res => {
-      // Do not keep the post types in this array
-      let postTypes = Object.values(res).filter(
-        (type) =>
-          ![
-            "nav_menu_item",
-            "wp_block",
-            "wp_template",
-            "wp_template_part",
-            "wp_navigation",
-            "wp_global_styles",
-            "wp_font_family",
-            "wp_font_face"
-          ].includes(type.slug),
-      );
+    let active = true;
 
-      setAvailablePostTypes(postTypes);
+    async function loadTaxonomies() {
+      try {
+        const [typesResponse, taxonomiesResponse] = await Promise.all([
+          apiFetch({ path: "/wp/v2/types?public=true" }),
+          apiFetch({ path: "/wp/v2/taxonomies" }),
+        ]);
+        if (!active) return;
 
-      /**
-       * Get the categories for each post type
-       */
-      let processedTax  = [];
-      postTypes.forEach((type) => {
-        let cats = availableCategories;
-          if (cats[type.slug] == undefined) {
-            cats[type.slug] = {};
-          }
+        const types = Object.values(typesResponse).filter(
+          (type) => !EXCLUDED_TYPES.has(type.slug)
+        );
+        setAvailablePostTypes(types);
 
-          type.taxonomies.forEach((taxonomy) => {
-            if(taxonomy == 'category'){
-              taxonomy = 'categories';
-            } else if(taxonomy == 'post_tag'){
-              taxonomy = 'tags';
-            }
+        // Initialize every post type, including those without taxonomies.
+        const nextCategories = Object.fromEntries(types.map((type) => [type.slug, {}]));
+        setAvailableCategories(nextCategories);
 
-            // We don't have to do this more than once
-            if(processedTax.indexOf(taxonomy) > -1){
-              return;
-            }
-
-            processedTax.push(taxonomy);
-
-            apiFetch({ path: `/wp/v2/${taxonomy}/?per_page=100`, }).then(res => {
-              let cats = availableCategories;
-              
-              cats[type.slug][taxonomy] = res;
-
-              setAvailableCategories({...cats});
-            });
+        // Fetch each taxonomy only once and share its terms across post types.
+        const taxonomyTypes = new Map();
+        types.forEach((type) => {
+          (type.taxonomies || []).forEach((taxonomy) => {
+            if (!taxonomyTypes.has(taxonomy)) taxonomyTypes.set(taxonomy, []);
+            taxonomyTypes.get(taxonomy).push(type.slug);
           });
         });
-    });
+
+        await Promise.all(Array.from(taxonomyTypes, async ([taxonomy, typeSlugs]) => {
+          const restBase = taxonomiesResponse[taxonomy]?.rest_base || fallbackRestBase(taxonomy);
+          try {
+            const terms = await fetchAllTerms(restBase);
+            if (!active) return;
+            setAvailableCategories((previous) => {
+              const updated = { ...previous };
+              typeSlugs.forEach((slug) => {
+                updated[slug] = { ...(updated[slug] || {}), [restBase]: terms };
+              });
+              return updated;
+            });
+          } catch (error) {
+            if (active) setLoadError((previous) =>
+              [previous, `${taxonomy}: ${error?.message || String(error)}`].filter(Boolean).join("; ")
+            );
+          }
+        }));
+      } catch (error) {
+        if (active) setLoadError(error?.message || String(error));
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+
+    loadTaxonomies();
+    return () => { active = false; };
   }, []);
 
-  const onPostTypeSelect = function (slug, checked) {
-    let selPostTypes  = [...postTypes]
-    if (!checked) {
-      selPostTypes = selPostTypes.filter((el) => el != slug);
-    } else {
-      selPostTypes.push(slug);
-    }
-
-    setAttributes({ postTypes: selPostTypes });
+  const onPostTypeSelect = (slug, checked) => {
+    const next = checked
+      ? [...new Set([...postTypes, slug])]
+      : postTypes.filter((item) => item !== slug);
+    setAttributes({ postTypes: next });
   };
 
-  const onCategorySelect = function (type, tax, slug, checked) {
-    let selCategories = { ...categories };
+  const onCategorySelect = (type, tax, slug, checked) => {
+    const selected = categories[type]?.[tax] || [];
+    const updated = checked
+      ? [...new Set([...selected, slug])]
+      : selected.filter((item) => item !== slug);
 
-    if (selCategories[type] == undefined) {
-      selCategories[type] = {};
-    }
-
-    if (selCategories[type][tax] == undefined) {
-      selCategories[type][tax] = [];
-    }
-
-    if (!checked) {
-      selCategories = selCategories[type][tax].filter((el) => el != slug);
-    } else if (!selCategories[type][tax].includes(slug)) {
-      selCategories[type][tax].push(slug);
-    }
-
-    setAttributes({ categories: selCategories });
-  };
-
-  // build the checkboxes for the post type selections
-  const getPostTypeCheckboxes = () => {
-    if(availablePostTypes.length == 0){
-      return [
-        <br></br>,
-        "Loading..."
-      ];
-    }
-
-    return availablePostTypes.map((c) => (
-      <CheckboxControl
-        label    = {c.name}
-        onChange = {(checked) => { onPostTypeSelect(c.slug, checked); }}
-        checked  = {postTypes.includes(c.slug)}
-        key      = {c.slug}
-      />
-    ))
-  }
-
-  // build the checkboxes for the category selection
-  const getCategoryTypeCheckboxes = () => {
-    if(Object.keys(availableCategories).length == 0){
-      return [
-        <br></br>,
-        "Loading..."
-      ];
-    }
-
-    if(postTypes.length == 0){
-      return "Select a post type first...";
-    }
-
-    let selected = true;
-    let rendered = ["Select the categories you want from any post type. Leave empty for all", <br></br>];
-
-    /**
-     * Show the categories for each selected post type
-     */
-    postTypes.forEach((postType) => {
-      rendered.push(
-        <h2><b>{postType.charAt(0).toUpperCase() + postType.slice(1)}</b></h2>,
-      );
-
-      if(Object.keys(availableCategories[postType]).length == 0){
-        rendered.push("Loading...");
-      }
-
-      Object.keys(availableCategories[postType]).forEach((tax) => {
-        rendered.push(tax.charAt(0).toUpperCase() + tax.slice(1));
-
-        Object.values(availableCategories[postType][tax]).map((c) => {
-          selected = true;
-          try {
-            selected = categories[postType][tax].includes(c.slug);
-          } catch (e) {
-            selected = false;
-          }
-
-          rendered.push(
-            <CheckboxControl
-              label    = {c.name}
-              onChange = {(checked) => { onCategorySelect(postType, tax, c.slug, checked); }}
-              checked  = {selected}
-              key      = {c.id}
-            />,
-          );
-        });
-      });
+    setAttributes({
+      categories: {
+        ...categories,
+        [type]: { ...(categories[type] || {}), [tax]: updated },
+      },
     });
+  };
 
-    return rendered;
-  }
+  const updateNumber = (key, value, min, max = Number.MAX_SAFE_INTEGER) => {
+    if (value === "" || value === null || value === undefined) return;
+    const parsed = Number.parseInt(value, 10);
+    if (!Number.isFinite(parsed)) return;
+    setAttributes({ [key]: Math.min(max, Math.max(min, parsed)) });
+  };
 
-  const getServerSideRenderedContent = ( ) => {
-    const { content, status, error } = useServerSideRender( {
-        block: "tsjippy-page-gallery/show",
-        attributes: attributes,
-        urlQueryArgs: { context: 'edit' } // Optional custom query arguments
-    } );
+  const getPostTypeCheckboxes = () => {
+    if (loading && !availablePostTypes.length) return <p>{__("Loading...", "tsjippy")}</p>;
+    if (!availablePostTypes.length) return <p>{__("No post types available.", "tsjippy")}</p>;
 
-    const blockProps = useBlockProps();
+    return availablePostTypes.map((type) => (
+      <CheckboxControl
+        key={type.slug}
+        label={type.name}
+        checked={postTypes.includes(type.slug)}
+        onChange={(checked) => onPostTypeSelect(type.slug, checked)}
+      />
+    ));
+  };
 
-    let html;
+  const getCategoryTypeCheckboxes = () => {
+    if (!postTypes.length) return <p>{__("Select a post type first...", "tsjippy")}</p>;
 
-    if ( status === 'loading' ) {
-        html = "Loading...";
-    }
-
-    else if ( status === 'error' ) {
-        html = `Error: ${ error }`;
-    }
-
-    else{
-      html  = <RawHTML>{ content }</RawHTML>; 
-    }
-
-    return <div {...blockProps}>
-      { html }
-    </div>;
-  }
+    return (
+      <>
+        <p>{__("Select the categories you want from any post type. Leave empty for all.", "tsjippy")}</p>
+        {postTypes.map((postType) => {
+          const taxonomies = availableCategories[postType] || {};
+          return (
+            <div key={postType}>
+              <h2><b>{availablePostTypes.find((type) => type.slug === postType)?.name || postType}</b></h2>
+              {!Object.keys(taxonomies).length && (
+                <p>{loading ? __("Loading...", "tsjippy") : __("No taxonomies available.", "tsjippy")}</p>
+              )}
+              {Object.entries(taxonomies).map(([tax, terms]) => (
+                <div key={`${postType}-${tax}`}>
+                  <h3>{tax.charAt(0).toUpperCase() + tax.slice(1)}</h3>
+                  {terms.map((term) => (
+                    <CheckboxControl
+                      key={`${postType}-${tax}-${term.id}`}
+                      label={term.name}
+                      checked={(categories[postType]?.[tax] || []).includes(term.slug)}
+                      onChange={(checked) => onCategorySelect(postType, tax, term.slug, checked)}
+                    />
+                  ))}
+                </div>
+              ))}
+            </div>
+          );
+        })}
+      </>
+    );
+  };
 
   return (
     <>
       <InspectorControls>
         <Panel>
-          <PanelBody title="Properties" initialOpen={true}>
+          <PanelBody title={__("Properties", "tsjippy")} initialOpen={true}>
             <InputControl
-              label                = {__("Title", "tsjippy")}
-              isPressEnterToChange = {true}
-              value                = {attributes.title}
-              onChange             = {(value) => setAttributes({ title: value })}
+              label={__("Title", "tsjippy")}
+              isPressEnterToChange={true}
+              value={attributes.title || ""}
+              onChange={(value) => setAttributes({ title: value })}
             />
-            {__("How many posts should be shown at once", "tsjippy")}
+            <p>{__("How many posts should be shown at once", "tsjippy")}</p>
             <NumberControl
-              label    = {__("Posts Amount", "tsjippy")}
-              value    = {attributes.amount}
-              onChange = {(val) => setAttributes({ amount: parseInt(val) })}
-              min      = {1}
-              max      = {12}
+              label={__("Posts Amount", "tsjippy")}
+              value={attributes.amount}
+              onChange={(value) => updateNumber("amount", value, 1, 12)}
+              min={1}
+              max={12}
             />
-            {__("How often should we refresh in seconds", "tsjippy")}
+            <ToggleControl
+              label={__("Use Full Page Width", "tsjippy")}
+              checked={!!attributes.fullwidth}
+              onChange={(checked) => setAttributes({ fullwidth: checked })}
+            />
+            <p>{__("How often should we refresh in seconds", "tsjippy")}</p>
             <NumberControl
-              label    = {__("Refresh rate", "tsjippy")}
-              value    = {attributes.speed}
-              onChange = {(val) => setAttributes({ speed: parseInt(val) })}
-              min      = {30}
+              label={__("Refresh rate", "tsjippy")}
+              value={attributes.speed}
+              onChange={(value) => updateNumber("speed", value, 30)}
+              min={30}
             />
           </PanelBody>
-          <PanelBody title="Background Color" initialOpen={false}>
-              <ColorPicker
-                color        = {color}
-                onChange     = {(color) => setAttributes({ color: color })}
-                enableAlpha
-                defaultValue = "#000"
-              />
+          <PanelBody title={__("Background Color", "tsjippy")} initialOpen={false}>
+            <ColorPicker
+              color={color}
+              onChange={(value) => setAttributes({ color: value })}
+              enableAlpha
+              defaultValue="#000"
+            />
           </PanelBody>
-          <PanelBody title="Post Types" initialOpen={false}>
-            Select the post types you want to include in the gallery:
-            { getPostTypeCheckboxes() }
+          <PanelBody title={__("Post Types", "tsjippy")} initialOpen={false}>
+            <p>{__("Select the post types you want to include in the gallery:", "tsjippy")}</p>
+            {getPostTypeCheckboxes()}
           </PanelBody>
-          <PanelBody title="Categories" initialOpen={false}>
-            { getCategoryTypeCheckboxes() }
+          <PanelBody title={__("Categories", "tsjippy")} initialOpen={false}>
+            {getCategoryTypeCheckboxes()}
           </PanelBody>
+          {loadError && <p role="alert">{__("Could not load some editor options:", "tsjippy")} {loadError}</p>}
         </Panel>
       </InspectorControls>
-      { getServerSideRenderedContent() }
+      <GalleryPreview attributes={attributes} />
     </>
   );
 };
