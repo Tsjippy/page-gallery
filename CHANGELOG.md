@@ -2,13 +2,18 @@
 ## [Unreleased] - yyyy-mm-dd
 
 ### Added
-- full page width option for the gallery
 
 ### Changed
 
 ### Fixed
 
 ### Updated
+
+## [10.8.5] - 2026-12-31
+
+
+### Added
+- full page width option for the gallery
 
 ## [10.8.3] - 2026-12-30
 
