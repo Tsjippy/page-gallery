@@ -5,7 +5,7 @@ namespace TSJIPPY\PAGEGALLERY;
 /**
  * Plugin Name:          Tsjippy Page Gallery
  * Description:          This plugin adds the posibilty to add a page gallery showcasting pages for extra attention to other posts
- * Version:              10.8.6
+ * Version:              10.8.7
  * Author:               Ewald Harmsen
  * AuthorURI:            harmsenopmissie.nl
  * Requires at least:    7.0
